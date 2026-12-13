@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,37 @@ var nudgeOnRouteEnvKeys = map[string]struct{}{
 	"GC_NUDGE_ON_ROUTE_MESSAGE":   {},
 }
 
+func seedRouteCursor(t *testing.T, stateDir, seed string) {
+	t.Helper()
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := `{"version":1,"cursor":` + seed + `,"pending":{},"notified":{},"retry":{},"observed":{}}`
+	if err := os.WriteFile(filepath.Join(stateDir, "nudge-on-route-delivery.json"), []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A positive cursor exercises the event reader, not the bootstrap snapshot.
+// Only the reset case needs an authoritative snapshot without a watch.
+func routeEventBin(t *testing.T, eventsPath string) (string, string) {
+	t.Helper()
+	return fakeGCBin(t, `
+events="`+eventsPath+`"
+case "$1 $2" in
+    'events --seq') jq -s 'map(.seq) | max' "$events" ;;
+    'events --watch')
+        [ "$3" = --after ] || exit 1
+        jq -c --argjson after "$4" 'select(.seq > $after)' "$events" ;;
+    'ready '*) jq -s 'map(select(.type == "bead.created" or .type == "bead.updated") | (.payload.bead // .payload))' "$events" ;;
+    'agent list') echo '{"agents":[{"qualified_name":"gascity/builder","routes_to_pool":false}]}' ;;
+    'session list') echo '{"sessions":[]}' ;;
+    'session nudge') exit 0 ;;
+    *) exit 1 ;;
+esac
+`)
+}
+
 // TestNudgeOnRouteMatchesEveryBeadUpdatedShape pins the order against both
 // wire shapes a bead.updated payload takes. `gc events` serves the typed API
 // envelope, whose payload is {"bead":{...}} (the registered BeadEventPayload
@@ -47,19 +79,19 @@ func TestNudgeOnRouteMatchesEveryBeadUpdatedShape(t *testing.T) {
 	}{
 		{
 			name:   "nested payload.bead, as gc events serves it",
-			events: []string{`{"seq":1,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"bead":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}}`},
+			events: []string{`{"seq":2,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"bead":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}}`},
 			wantTo: "gascity/builder",
 		},
 		{
 			name:   "flat payload, as events.jsonl stores it",
-			events: []string{`{"seq":1,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}`},
+			events: []string{`{"seq":2,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}`},
 			wantTo: "gascity/builder",
 		},
 		{
 			name: "one routing seen in both shapes is nudged once",
 			events: []string{
-				`{"seq":1,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"bead":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}}`,
-				`{"seq":2,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}`,
+				`{"seq":2,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"bead":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}}`,
+				`{"seq":3,"type":"bead.updated","actor":"gc","subject":"ga-routed","payload":{"id":"ga-routed","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}`,
 			},
 			wantTo: "gascity/builder",
 		},
@@ -71,8 +103,9 @@ func TestNudgeOnRouteMatchesEveryBeadUpdatedShape(t *testing.T) {
 			if err := os.WriteFile(eventsPath, []byte(strings.Join(tc.events, "\n")+"\n"), 0o644); err != nil {
 				t.Fatalf("write events: %v", err)
 			}
-			binDir, logPath := fakeGCBin(t, cascadeFake{eventsPath: eventsPath, failDir: dir}.body())
+			binDir, logPath := routeEventBin(t, eventsPath)
 			stateDir := filepath.Join(dir, "state")
+			seedRouteCursor(t, stateDir, "1")
 
 			out, err := runPackScript(t, nudgeOnRouteScriptPath, binDir, nudgeOnRouteEnvKeys,
 				[]string{"GC_PACK_STATE_DIR=" + stateDir})
@@ -99,15 +132,16 @@ func TestNudgeOnRouteIgnoresUnroutedBeads(t *testing.T) {
 	dir := t.TempDir()
 	eventsPath := filepath.Join(dir, "events.jsonl")
 	events := strings.Join([]string{
-		`{"seq":1,"type":"bead.updated","payload":{"bead":{"id":"ga-a","status":"open","metadata":{}}}}`,
-		`{"seq":2,"type":"bead.updated","payload":{"bead":{"id":"ga-b","status":"open","metadata":{"gc.routed_to":""}}}}`,
-		`{"seq":3,"type":"bead.updated","payload":{"id":"ga-c","status":"open"}}`,
-		`{"seq":4,"type":"bead.updated","payload":{"id":"ga-d","status":"open","metadata":{"gc.routed_to":""}}}`,
+		`{"seq":2,"type":"bead.updated","payload":{"bead":{"id":"ga-a","status":"open","metadata":{}}}}`,
+		`{"seq":3,"type":"bead.updated","payload":{"bead":{"id":"ga-b","status":"open","metadata":{"gc.routed_to":""}}}}`,
+		`{"seq":4,"type":"bead.updated","payload":{"id":"ga-c","status":"open"}}`,
+		`{"seq":5,"type":"bead.updated","payload":{"id":"ga-d","status":"open","metadata":{"gc.routed_to":""}}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(eventsPath, []byte(events), 0o644); err != nil {
 		t.Fatalf("write events: %v", err)
 	}
-	binDir, logPath := fakeGCBin(t, cascadeFake{eventsPath: eventsPath, failDir: dir}.body())
+	binDir, logPath := routeEventBin(t, eventsPath)
+	seedRouteCursor(t, filepath.Join(dir, "state"), "1")
 
 	out, err := runPackScript(t, nudgeOnRouteScriptPath, binDir, nudgeOnRouteEnvKeys,
 		[]string{"GC_PACK_STATE_DIR=" + filepath.Join(dir, "state")})
@@ -129,7 +163,7 @@ func TestNudgeOnRouteSeqCutAndCreatedEvents(t *testing.T) {
 		t.Skip("jq not available; nudge-on-route.sh requires it")
 	}
 
-	// setup writes events and an optional pre-seeded seq mark, and returns
+	// setup writes events and a pre-seeded seq mark, and returns
 	// a fake gc, its log, and the state dir.
 	setup := func(t *testing.T, seed string, events ...string) (binDir, logPath, stateDir string) {
 		t.Helper()
@@ -139,15 +173,8 @@ func TestNudgeOnRouteSeqCutAndCreatedEvents(t *testing.T) {
 			t.Fatalf("write events: %v", err)
 		}
 		stateDir = filepath.Join(dir, "state")
-		if seed != "" {
-			if err := os.MkdirAll(stateDir, 0o755); err != nil {
-				t.Fatalf("mkdir state: %v", err)
-			}
-			if err := os.WriteFile(filepath.Join(stateDir, "nudge-on-route-seq"), []byte(seed+"\n"), 0o644); err != nil {
-				t.Fatalf("seed seq: %v", err)
-			}
-		}
-		binDir, logPath = fakeGCBin(t, cascadeFake{eventsPath: eventsPath, failDir: dir}.body())
+		seedRouteCursor(t, stateDir, seed)
+		binDir, logPath = routeEventBin(t, eventsPath)
 		return binDir, logPath, stateDir
 	}
 	run := func(t *testing.T, binDir, stateDir string) {
@@ -160,15 +187,19 @@ func TestNudgeOnRouteSeqCutAndCreatedEvents(t *testing.T) {
 	}
 	readSeq := func(t *testing.T, stateDir string) string {
 		t.Helper()
-		data, err := os.ReadFile(filepath.Join(stateDir, "nudge-on-route-seq"))
+		data, err := os.ReadFile(filepath.Join(stateDir, "nudge-on-route-delivery.json"))
 		if err != nil {
 			t.Fatalf("read seq mark: %v", err)
 		}
-		return strings.TrimSpace(string(data))
+		var state struct{ Cursor json.Number }
+		if err := json.Unmarshal(data, &state); err != nil {
+			t.Fatal(err)
+		}
+		return state.Cursor.String()
 	}
 
 	t.Run("bead.created routing is nudged once and the mark advances", func(t *testing.T) {
-		binDir, logPath, stateDir := setup(t, "",
+		binDir, logPath, stateDir := setup(t, "4",
 			`{"seq":5,"type":"bead.created","actor":"gc","subject":"ga-new","payload":{"bead":{"id":"ga-new","status":"open","metadata":{"gc.routed_to":"gascity/builder"}}}}`)
 		run(t, binDir, stateDir)
 		if got, logged := countNudges(t, logPath); got != 1 || countNudgesTo(t, logPath, "gascity/builder") != 1 {
@@ -180,9 +211,7 @@ func TestNudgeOnRouteSeqCutAndCreatedEvents(t *testing.T) {
 
 		// Second run over the same events: the seq cut alone must suppress
 		// the nudge, so drop the dedup state that would otherwise mask it.
-		if err := os.Remove(filepath.Join(stateDir, "nudge-on-route-state.json")); err != nil {
-			t.Fatalf("remove dedup state: %v", err)
-		}
+		seedRouteCursor(t, stateDir, readSeq(t, stateDir))
 		run(t, binDir, stateDir)
 		if got, logged := countNudges(t, logPath); got != 1 {
 			t.Fatalf("nudges after rerun = %d, want still 1; gc calls:\n%s", got, logged)
@@ -202,7 +231,7 @@ func TestNudgeOnRouteSeqCutAndCreatedEvents(t *testing.T) {
 	})
 
 	t.Run("non-bead event with a routing-shaped payload is ignored", func(t *testing.T) {
-		binDir, logPath, stateDir := setup(t, "",
+		binDir, logPath, stateDir := setup(t, "2",
 			`{"seq":3,"type":"session.started","actor":"gc","subject":"ga-s","payload":{"bead":{"id":"ga-s","metadata":{"gc.routed_to":"gascity/builder"}}}}`)
 		run(t, binDir, stateDir)
 		if got, logged := countNudges(t, logPath); got != 0 {

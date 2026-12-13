@@ -144,6 +144,9 @@ cmd_gc_integration_tests=(
   TestInfraScopedManagedDoltPIDIdentityUnderRealSystemd
   TestInitJudgeSplitBDMatchesGcBdVerdictOnRealBinaries
   TestInitializingARealEmbeddedRigLetsItCreateGcTypedBeads
+  TestInputLifecycleCompiledSettlementToNotice
+  TestInputLifecycleProxyAndCLI
+  TestInputLifecycleServer
   TestManagedBdRigProviderStoreRecoversAfterHardKillPortRebind
   TestManagedBeadsNativeCLICompatibility
   TestPhase2RealTransportBoundsStayAHangDetector
@@ -158,6 +161,7 @@ cmd_gc_integration_tests=(
   TestRestorePurgeLeavesOutAParentThatIsGoneOrADifferentBeadOnARealBdWorkStore
   TestRestorePurgePutsAParentBackOnARealBdWorkStore
   TestRigAddIncludeResolvesScopedRegistryPackName
+  TestRouteNotificationDispatchToIdleNamedClaim
   TestStartRecyclePinsThePeeksObjectOnRealTmux
   TestStartRecycleQuarantinesARateLimitCorpseOnRealTmux
   TestStartRecycleSparesAZombiesOperatorPaneOnRealTmux

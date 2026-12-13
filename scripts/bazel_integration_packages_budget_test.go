@@ -23,7 +23,7 @@ import (
 // beads_test then went 11->16 and tmux_test 3->6 (95 actions, owner
 // decision 2026-11-21, see integrationPackagesTwoWaveExceptionPinned), and
 // //internal/beads/proxyendpoint and //internal/doctor joined (97 actions);
-// recompute with
+// the core route proof adds one more (98 actions). Recompute with
 //
 //	T=$(bazel query 'tests(//test:integration_packages)' | paste -sd+ | sed 's/+/ + /g')
 //	bazel aquery --define=gotags=integration "mnemonic(\"TestRunner\", $T)" --output=text |
@@ -45,6 +45,7 @@ var integrationPackagesShards = map[string]int{
 	"//internal/beads/exec:exec_test":                            1,
 	"//internal/beads:beads_test":                                16,
 	"//internal/beads/proxyendpoint:proxyendpoint_test":          1,
+	"//internal/bootstrap/packs/core:core_test":                  1,
 	"//internal/credentialprovider:credentialprovider_test":      1,
 	"//internal/doctor:doctor_test":                              1,
 	"//internal/orders:orders_test":                              1,
@@ -270,7 +271,9 @@ func TestIntegrationPackagesFitsTheJobsBudget(t *testing.T) {
 // about 3 s and 16 s on rbe-west, inside the second wave and shorter than
 // its tail.
 // Together with the 2026-12-04 resharding above, the pin is 95 + 2 = 97.
-const integrationPackagesTwoWaveExceptionPinned = 97
+// The core pack's nudge-on-route integration proof adds one unsharded
+// action in the second wave.
+const integrationPackagesTwoWaveExceptionPinned = 98
 
 // checkIntegrationPackagesJobsBudget reports whether total (the lane's test
 // action count) is acceptable against effective (its --jobs). total may

@@ -1964,6 +1964,8 @@ type SessionConfig struct {
 	// (the default) changes nothing. "shadow" arms capture on declared
 	// providers ([providers.<p>.program_status]) and compares readings
 	// without changing any decision. "on" lets valid readings decide.
+	// An exec pack declaring program-status is read regardless of the provider
+	// binding's capture declaration and app filter, which are not consulted.
 	ProgramStatus string `toml:"program_status,omitempty" jsonschema:"enum=off,enum=shadow,enum=on,default=off"`
 }
 
@@ -4233,8 +4235,17 @@ type Agent struct {
 	// are manually installed (e.g., merged into the project's own hook config)
 	// and auto-installation via install_agent_hooks is not desired. When true,
 	// the agent is treated as hook-enabled for startup behavior: no prime
-	// instruction in beacon and no delayed nudge. Interacts with
-	// install_agent_hooks — set this instead when hooks are pre-installed.
+	// instruction in the beacon. On local tmux/Herdr sessions whose provider
+	// hook supplies the role to every generation, fresh starts send activation
+	// only (initial message, configured nudge, or a short kickoff), and resumes
+	// send at most the beacon and configured nudge. Interacts with
+	// install_agent_hooks — set this instead
+	// when hooks are pre-installed. Agents on builtin opencode or mimocode
+	// (or a provider wrapped over them) are hook-enabled by default because
+	// gc stages their overlay plugin for every launch; set this to false for
+	// such a provider whose overridden command does not load the staged
+	// plugin directory, otherwise a session without the plugin would start or
+	// resume without its role instructions.
 	HooksInstalled *bool `toml:"hooks_installed,omitempty"`
 	// SessionSetup is a list of shell commands run after session creation.
 	// Each command is a template string supporting placeholders:
